@@ -155,6 +155,16 @@
 
     .view-full:hover { text-decoration: underline; }
 
+    .incident {
+      display: block;
+      padding: 0.35rem 0;
+      font-size: 0.85rem;
+      color: #fbbf24;
+      text-decoration: none;
+    }
+
+    .incident:hover { text-decoration: underline; }
+
     .error-msg {
       font-size: 0.8rem;
       color: #6b7280;
@@ -196,7 +206,10 @@
     // =====================================================================
     // CONFIGURATION
     // To add a service, add an entry with name and statusPageUrl.
-    // The service must use Atlassian Statuspage (most do).
+    // The service must use Atlassian Statuspage (most do), or incident.io
+    // with its Widget API enabled: add `incidentIo: true` for those. An
+    // incident.io page also answers the Statuspage URL, but that copy drops
+    // component groups and active incidents (Supabase: 1 of 189 components).
     // To remove a service, delete or comment out its entry.
     // =====================================================================
     const SERVICES = [
@@ -207,7 +220,7 @@
       { name: 'Twilio',       statusPageUrl: 'https://status.twilio.com' },
       { name: 'Unit',         statusPageUrl: 'https://status.unit.co' },
       { name: 'Plaid',        statusPageUrl: 'https://status.plaid.com' },
-      { name: 'Supabase',     statusPageUrl: 'https://status.supabase.com' },
+      { name: 'Supabase',     statusPageUrl: 'https://status.supabase.com', incidentIo: true },
       { name: 'GitHub',       statusPageUrl: 'https://www.githubstatus.com' },
     ];
 
@@ -258,6 +271,80 @@
       document.getElementById(`svc-${i}`).classList.toggle('expanded');
     }
 
+    const esc = s => String(s).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+
+    const SEVERITY = ['operational', 'under_maintenance', 'degraded_performance', 'partial_outage', 'major_outage'];
+    const worst = (a, b) => SEVERITY.indexOf(b) > SEVERITY.indexOf(a) ? b : a;
+
+    // Both providers are reduced to { status, components: [{name, status}], incidents: [{name, url}] }.
+
+    function fromStatuspage(data) {
+      const status = data.status.indicator === 'none' ? 'operational' :
+                     data.status.indicator === 'minor' ? 'degraded_performance' :
+                     data.status.indicator === 'major' ? 'partial_outage' :
+                     data.status.indicator === 'critical' ? 'major_outage' : 'operational';
+      const components = (data.components || []).filter(c => !c.group_id && c.name !== 'Visit our status site');
+      return { status, components, incidents: [] };
+    }
+
+    // summary: incident.io Widget API response (docs.incident.io/status-pages/api#widget-api).
+    //          Every status comes from here.
+    // items:   the page's component tree, used only to name the rows. Optional.
+    function fromIncidentIo(summary, items) {
+      const live = [...summary.ongoing_incidents, ...summary.in_progress_maintenances];
+
+      // An open incident is never "all clear", even once its components have recovered.
+      let status = summary.ongoing_incidents.length ? 'degraded_performance' :
+                   summary.in_progress_maintenances.length ? 'under_maintenance' : 'operational';
+
+      const affected = new Map(); // component id -> { name, group_name, status }
+      for (const event of live) {
+        for (const c of event.affected_components || []) {
+          const s = c.current_status === 'full_outage' ? 'major_outage' : c.current_status;
+          const seen = affected.get(c.id);
+          affected.set(c.id, { ...c, status: seen ? worst(seen.status, s) : s });
+          status = worst(status, s);
+        }
+      }
+
+      // One row per top-level entry; a group shows its worst child and, unless
+      // every child is hit, names the ones that are (for Supabase: the regions).
+      const row = (name, children) => {
+        const hit = children.map(c => affected.get(c.component_id)).filter(Boolean);
+        const which = hit.filter(h => h.status !== 'operational').map(h => h.name);
+        return {
+          name: which.length && which.length < children.length ? `${name} (${which.join(', ')})` : name,
+          status: hit.reduce((s, h) => worst(s, h.status), 'operational'),
+        };
+      };
+
+      const components = items
+        ? items.filter(it => !(it.group || it.component).hidden)
+               .map(it => it.group ? row(it.group.name, it.group.components) : row(it.component.name, [it.component]))
+        : [...affected.values()].map(c => ({ name: c.group_name ? `${c.group_name} (${c.name})` : c.name, status: c.status }));
+
+      return { status, components, incidents: live.map(e => ({ name: e.name, url: e.url })) };
+    }
+
+    async function getJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function load(service) {
+      const base = service.statusPageUrl;
+      if (!service.incidentIo) return fromStatuspage(await getJson(`${base}/api/v2/summary.json`));
+
+      const [summary, page] = await Promise.all([
+        getJson(`${base}/api/v1/summary`),
+        // ponytail: undocumented feed the status page renders itself from. It only supplies
+        // row names, so if it ever goes away the card still shows the right status.
+        getJson(`${base}/proxy/${new URL(base).host}`).catch(() => null),
+      ]);
+      return fromIncidentIo(summary, page?.summary?.structure?.items);
+    }
+
     async function fetchStatus(service, index) {
       const card = document.getElementById(`svc-${index}`);
       const dot = card.querySelector('.status-dot');
@@ -265,24 +352,20 @@
       const details = document.getElementById(`details-${index}`);
 
       try {
-        const res = await fetch(`${service.statusPageUrl}/api/v2/summary.json`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-
-        const status = data.status.indicator === 'none' ? 'operational' :
-                       data.status.indicator === 'minor' ? 'degraded_performance' :
-                       data.status.indicator === 'major' ? 'partial_outage' :
-                       data.status.indicator === 'critical' ? 'major_outage' : 'operational';
+        const { status, components, incidents } = await load(service);
 
         card.classList.remove('loading');
         dot.className = `status-dot ${getStatusClass(status)}`;
         label.textContent = statusLabels[status] || status;
 
-        const components = (data.components || []).filter(c => !c.group_id && c.name !== 'Visit our status site');
-        details.innerHTML = components.map(c => `
+        // Names and statuses are third-party text: escape before innerHTML.
+        details.innerHTML = incidents.map(i => `
+          <a class="incident" href="${esc(/^https:\/\//.test(i.url) ? i.url : service.statusPageUrl)}" target="_blank" rel="noopener">&#9888; ${esc(i.name)}</a>
+        `).join('') +
+        components.map(c => `
           <div class="component-row">
-            <span class="component-name">${c.name}</span>
-            <span class="component-status ${getStatusClass(c.status)}">${statusLabels[c.status] || c.status}</span>
+            <span class="component-name">${esc(c.name)}</span>
+            <span class="component-status ${esc(getStatusClass(c.status))}">${esc(statusLabels[c.status] || c.status)}</span>
           </div>
         `).join('') +
         `<a class="view-full" href="${service.statusPageUrl}" target="_blank" rel="noopener">View full status page &rarr;</a>`;
