@@ -72,6 +72,8 @@ const window_ = { name: 'Pooler maintenance', url: 'https://status.example.com/i
 r = fromIncidentIo({ ...quiet, in_progress_maintenances: [window_] }, items);
 assert.equal(r.status, 'under_maintenance');
 assert.deepEqual(r.components[1], { name: 'Storage (eu-west-1)', status: 'under_maintenance' });
+assert.equal(getOverallWorst([r.status, 'operational']), 'operational'); // card says Maintenance, banner stays green
+assert.equal(getOverallWorst([r.status, 'degraded_performance']), 'degraded');
 r = fromIncidentIo({ ...quiet, scheduled_maintenances: [{ ...window_, affected_components: [
   { id: 'st-eu', name: 'eu-west-1', group_name: 'Storage', current_status: 'operational' },
 ] }] }, items);
@@ -99,6 +101,17 @@ assert.deepEqual(r.components, [
   { name: 'Auth', status: 'degraded_performance' },
 ]);
 assert.deepEqual(fromIncidentIo(quiet, undefined), { status: 'operational', components: [], incidents: [] });
+
+// Component tree in a shape we don't know (it is an undocumented feed): same fallback.
+for (const odd of [[{ section: {} }], [{ group: { name: 'Storage' } }], { items: [] }, 'nope']) {
+  assert.deepEqual(fromIncidentIo({ ...quiet, ongoing_incidents: [incident('partial_outage', [
+    { id: 'st-us', name: 'us-east-1', group_name: 'Storage', current_status: 'partial_outage' },
+  ])] }, odd), {
+    status: 'partial_outage',
+    components: [{ name: 'Storage (us-east-1)', status: 'partial_outage' }],
+    incidents: [{ name: 'Storage errors', url: 'https://status.example.com/incidents/1' }],
+  });
+}
 
 // Statuspage path behaves as before.
 r = fromStatuspage({ status: { indicator: 'major' }, components: [

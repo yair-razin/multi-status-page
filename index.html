@@ -242,7 +242,8 @@
       for (const p of priority) {
         if (statuses.includes(p)) {
           if (p === 'major_outage' || p === 'partial_outage') return 'outage';
-          if (p === 'degraded_performance' || p === 'under_maintenance') return 'degraded';
+          // Planned maintenance shows on its card but does not trip the banner.
+          if (p === 'degraded_performance') return 'degraded';
         }
       }
       return 'operational';
@@ -318,10 +319,14 @@
         };
       };
 
-      const components = items
-        ? items.filter(it => !(it.group || it.component).hidden)
-               .map(it => it.group ? row(it.group.name, it.group.components) : row(it.component.name, [it.component]))
-        : [...affected.values()].map(c => ({ name: c.group_name ? `${c.group_name} (${c.name})` : c.name, status: c.status }));
+      let components;
+      try {
+        components = items.filter(it => !(it.group || it.component).hidden)
+          .map(it => it.group ? row(it.group.name, it.group.components) : row(it.component.name, [it.component]));
+      } catch {
+        // Tree missing or not shaped as expected: list just what is affected.
+        components = [...affected.values()].map(c => ({ name: c.group_name ? `${c.group_name} (${c.name})` : c.name, status: c.status }));
+      }
 
       return { status, components, incidents: live.map(e => ({ name: e.name, url: e.url })) };
     }
