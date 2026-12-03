@@ -222,6 +222,9 @@
       { name: 'Plaid',        statusPageUrl: 'https://status.plaid.com' },
       { name: 'Supabase',     statusPageUrl: 'https://status.supabase.com', incidentIo: true },
       { name: 'GitHub',       statusPageUrl: 'https://www.githubstatus.com' },
+      { name: 'Sentry',       statusPageUrl: 'https://status.sentry.io' },
+      { name: 'PostHog',      statusPageUrl: 'https://www.posthogstatus.com', incidentIo: true },
+      { name: 'OpenAI',       statusPageUrl: 'https://status.openai.com', incidentIo: true },
     ];
 
     const statusLabels = {
@@ -373,6 +376,8 @@
             <span class="component-status ${esc(getStatusClass(c.status))}">${esc(statusLabels[c.status] || c.status)}</span>
           </div>
         `).join('') +
+        // PostHog publishes no component list, so its card has no rows while all is well.
+        (incidents.length || components.length ? '' : '<div class="error-msg">No active incidents.</div>') +
         `<a class="view-full" href="${service.statusPageUrl}" target="_blank" rel="noopener">View full status page &rarr;</a>`;
 
         return status;
